@@ -1,0 +1,13 @@
+data
+工作台数据
+build
+dist
+.venv
+**/__pycache__
+.git
+.env*
+*.sqlite3*
+*.log
+*.xlsx
+*.drawio
+*.zip

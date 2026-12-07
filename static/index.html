@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>业务流程编制工作台</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <h1>业务流程</h1>
+    <div id="project-tools" class="row"></div>
+  </header>
+  <main id="app"></main>
+  <div id="toast" role="status" aria-live="polite" hidden></div>
+  <input id="scope-file" type="file" accept=".xlsx" hidden>
+  <input id="material-file" type="file" accept=".pdf,.docx,.xlsx,.txt,.md,.csv,.tsv" multiple hidden>
+</body>
+</html>

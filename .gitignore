@@ -1,0 +1,14 @@
+data/
+工作台数据/
+build/
+dist/
+*.spec
+.venv/
+__pycache__/
+*.sqlite3*
+*.xlsx
+*.drawio
+*.zip
+.env
+.env.*
+*.log
