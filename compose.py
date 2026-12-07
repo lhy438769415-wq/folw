@@ -57,7 +57,7 @@ class NoModelRedirect(HTTPRedirectHandler):
 
 
 def input_prompt(model,notes,materials,profile=None,retrieval=None,existing=()):
-    groups=[{k:g[k] for k in ("l1","code","name","coverage")} for g in model["groups"]]
+    groups=[{**{k:g[k] for k in ("l1","code","name","coverage")},"phase":g.get("phase","")} for g in model["groups"]]
     profile=profile or {}
     retrieval=retrieval or {"evidence":[],"coverage":[],"unavailable":[]}
     text_materials=[m for m in materials if not m.get("path")]

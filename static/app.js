@@ -15,6 +15,7 @@ let session={}, projects=[], project=null, draft=null, revision=null, model=blan
 let flowId='', partId='', editor=null, proposal=null, previewAfter=true, requestChange=false;
 let intake=true, versions=false, reviewForm='', showQuestions=false, showIssues=false, settings=false;
 let selectedGroup='', busy=false, running=null, errors=[], issues=[], comparing=null, previewSequence=0, toastTimer;
+let catalogs=[], uploadedCatalogs=[];
 const omitted = new Set();
 const current = () => model.flows.find(flow => flow.id===flowId);
 const readOnly = () => Boolean(revision || draft?.status!=='editing');
@@ -45,7 +46,7 @@ async function loadProject(id, draftId) {
   project=await api('/api/projects/'+id);
   const fallback=project.drafts.find(item=>item.status==='editing') || project.drafts[0];
   await loadDraft(project.drafts.some(item=>item.id===draftId)?draftId:fallback.id);
-  selectedGroup=''; errors=[]; omitted.clear();
+  selectedGroup=''; errors=[]; uploadedCatalogs=[]; omitted.clear();
 }
 async function loadDraft(id) {
   draft=await api(projectPath()+'/drafts/'+id);
@@ -72,13 +73,25 @@ function storeNotes(next) {
 function intakeHtml() {
   const canEdit=!draft || !readOnly();
   if (!canEdit) return '';
-  const scope=model.groups.length?'已导入 '+model.groups.length+' 个 L2':'';
+  const stages=new Map();
+  for(const g of model.groups) {
+    const stage=g.phase||g.l1;
+    if(!stages.has(stage))stages.set(stage,[]);
+    stages.get(stage).push(g.name);
+  }
+  const scope=stages.size?'<details class="directory-summary"><summary>'+model.groups.length+
+    ' 个工作模块</summary><dl>'+[...stages].map(([stage,names])=>'<dt>'+safe(stage)+'</dt><dd>'+safe(names.join('、'))+'</dd>').join('')+'</dl></details>':'';
+  const catalogPicker=(list, id, empty)=>list.length?'<select id="'+id+'" aria-label="'+empty+'">'+option('',empty,'')+
+    list.map((catalog,index)=>option(String(index),catalog.sheet==='业务目录'?catalog.name:catalog.sheet,'')).join('')+'</select>':'';
   const materials=(project?.materials || []).map(m=>'<label class="file"><input type="checkbox" data-material="'+safe(m.id)+'"'+
     (omitted.has(m.id)?'':' checked')+'><span>'+safe(m.name)+'</span></label>').join('');
-  const choices=option('','全部 L2',selectedGroup)+model.groups.map(g=>option(g.id,g.code+' '+g.name,selectedGroup)).join('');
+  const choices=option('','全部工作模块',selectedGroup)+model.groups.map(g=>option(g.id,(g.phase?g.phase+' · ':'')+g.name,selectedGroup)).join('');
   return '<details id="intake" class="surface intake"'+open(intake)+'><summary'+(!model.flows.length?' hidden':'')+'>资料与说明</summary>'+
-    '<div class="intake-fields"><div class="row">'+button('scope','上传 L1/L2 框架')+
-    (scope?'<span class="quiet">'+scope+'</span>':'<a class="quiet" href="/api/scope-template">下载模板</a>')+'</div>'+
+    '<div class="intake-fields"><div class="row">'+button('scope','导入业务目录')+
+    catalogPicker(catalogs,'preset-catalog','选用运营参考')+
+    '<a class="quiet" href="/api/scope-template">空白模板</a>'+
+    (catalogs.length?'<a class="quiet" href="/api/scope-reference">下载运营参考</a>':'')+'</div>'+
+    catalogPicker(uploadedCatalogs,'uploaded-catalog','选择表中的业务')+scope+
     '<div class="row">'+button('material','上传参考资料')+materials+'</div>'+
     field('补充说明（选填）','<textarea id="notes" rows="2" maxlength="16000">'+safe(model.notes)+'</textarea>')+
     '<div class="row end">'+(model.groups.length>1?'<select id="group-target" aria-label="生成范围">'+choices+'</select>':'')+
@@ -260,15 +273,45 @@ function readFile(file) {
 }
 async function importScope(file) {
   const result=await api('/api/import-scope',{content:await readFile(file)});
-  const preserved=storeNotes(model).notes;
-  if (!project) await createProject(file.name.replace(/\.xlsx$/i,'').slice(0,80));
-  const byCode=new Map(model.groups.map(g=>[g.code.toLowerCase(),g]));
-  const groups=result.groups.map(g=>({...g,id:byCode.get(g.code.toLowerCase())?.id || g.id}));
+  if(result.options.length>1) {
+    uploadedCatalogs=result.options;
+    render(); byId('uploaded-catalog').focus(); return;
+  }
+  await useCatalog(result.options[0]);
+}
+async function useCatalog(catalog) {
+  const newBusiness=model.groups.length>0 && (model.groups.some(g=>g.phase)||catalog.groups.some(g=>g.phase)) &&
+    model.groups[0].l1!==catalog.groups[0].l1;
+  let preserved=storeNotes(model).notes;
+  if (newBusiness || !project) {
+    const name=catalog.name.slice(0,80);
+    const existing=projects.find(p=>p.name===name);
+    if(existing)await loadProject(existing.id);
+    else await createProject(name);
+    if(newBusiness)preserved=model.notes;
+  }
+  const exact=(a,b)=>a.name===b.name && a.phase===b.phase && a.l1===b.l1;
+  const used=new Set();
+  const groups=catalog.groups.map(g=>{
+    const old=model.groups.find(p=>!used.has(p.id) && (exact(p,g) ||
+      (!p.code_auto && !g.code_auto && p.code.toLowerCase()===g.code.toLowerCase() && (!p.phase || p.l1===g.l1))));
+    if(old)used.add(old.id);
+    const keepCode=old && (g.code_auto || model.flows.some(f=>f.group===old.id));
+    return {...g,id:old?.id||makeId(),code:keepCode?old.code:(g.code_auto?'':g.code),code_auto:keepCode?old.code_auto:g.code_auto};
+  });
+  const reserved=new Set(groups.map(g=>g.code.toLowerCase()).filter(Boolean));
+  if(reserved.size!==groups.filter(g=>g.code).length)throw new Error('原稿的模块编号与新目录冲突，请核对后重新导入。');
+  let number=1;
+  for(const g of groups.filter(g=>!g.code)) {
+    while(reserved.has('g'+String(number).padStart(2,'0')))number++;
+    g.code='G'+String(number++).padStart(2,'0');
+    reserved.add(g.code.toLowerCase());
+  }
   if (model.flows.some(f=>f.group && !groups.some(g=>g.id===f.group))) {
-    throw new Error('新目录缺少已有流程所属的 L2。请补齐原编号或新建项目后导入。');
+    throw new Error('新目录缺少已有流程所属的工作模块。请核对原表，或新建项目后导入。');
   }
   await save({...model,groups,notes:preserved});
-  selectedGroup=''; errors=[]; intake=true;
+  uploadedCatalogs=[]; selectedGroup=''; errors=[]; intake=true;
   render();
 }
 async function addMaterials(files) {
@@ -284,7 +327,7 @@ async function addMaterials(files) {
 }
 async function generate() {
   if (locked()) return;
-  if (!model.groups.length) throw new Error('请先上传 L1/L2 框架。');
+  if (!model.groups.length) throw new Error('请先导入或选用业务目录。');
   if (!session.generation) throw new Error('生成服务尚未配置，请联系数字化部门。');
   const groups=selectedGroup?model.groups.filter(g=>g.id===selectedGroup):model.groups;
   const baseline=storeNotes(model);
@@ -423,6 +466,11 @@ document.addEventListener('change',async event=>{
     } else if(el.id==='part-select') {partId=el.value;refreshPreview();}
     else if(el.id==='step-kind')byId('no-branch').hidden=el.value!=='decision';
     else if(el.id==='group-target')selectedGroup=el.value;
+    else if((el.id==='uploaded-catalog'||el.id==='preset-catalog') && el.value!=='') {
+      const choice=(el.id==='preset-catalog'?catalogs:uploadedCatalogs)[Number(el.value)];
+      el.value='';
+      await job(()=>useCatalog(choice));
+    }
     else if(el.dataset.material)el.checked?omitted.delete(el.dataset.material):omitted.add(el.dataset.material);
     else if(el.id==='scope-file' && el.files.length) {
       const [file]=el.files;el.value='';await job(()=>importScope(file));
@@ -468,6 +516,8 @@ document.addEventListener('submit',async event=>{
 async function boot() {
   if(session.user) {
     await refreshProjects();
+    try { catalogs=(await api('/api/catalogs')).options; }
+    catch(error) { notice('运营参考暂不可用。'+error.message,true); }
     const id=localStorage.getItem('folw-project');
     if(projects.length)await loadProject(projects.some(p=>p.id===id)?id:projects[0].id);
   }

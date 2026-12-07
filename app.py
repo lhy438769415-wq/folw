@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
-from files import exports, import_scope, material_text, scope_template
+from files import exports, material_text, scope_options, scope_template
 import compose
 import policy
 from flow_model import clean_model, demo_model, field, layout, validate, uid
@@ -119,7 +119,7 @@ def diff(a,b):
     old_groups={g["id"]:g for g in a["groups"]}
     old_flows={f["id"]:f for f in a["flows"]}
     rows=[]
-    for current,previous,kind in [(b["groups"],old_groups,"L2"),(b["flows"],old_flows,"L3")]:
+    for current,previous,kind in [(b["groups"],old_groups,"工作模块"),(b["flows"],old_flows,"L3")]:
         current_ids={c["id"] for c in current}
         rows.extend({"name":g["name"],"kind":kind,"action":"删除","details":[]} for k,g in previous.items() if k not in current_ids)
         for c in current:
@@ -127,7 +127,7 @@ def diff(a,b):
             if prior is None:
                 rows.append({"name":c["name"],"kind":kind,"action":"新增","details":[]})
             elif c!=prior:
-                keys={"l1":"L1 名称","l1code":"L1 编号","name":"名称","code":"编号","coverage":"覆盖方式","trigger":"开始条件",
+                keys={"l1":"业务名称","l1code":"业务编号","name":"名称","code":"编号","phase":"所属阶段","coverage":"覆盖方式","trigger":"开始条件",
                       "result":"结束结果","source":"参考依据","group":"所属 L2","parts":"拆图方案"}
                 details=[keys[k] for k in keys if c.get(k)!=prior.get(k)]
                 prev={s["id"]:s for s in prior.get("steps",[])}
@@ -257,10 +257,20 @@ class Handler(BaseHTTPRequestHandler):
             if not user:
                 raise APIError(401,"请先进入工作台。")
             if parts==["api","scope-template"] and method=="GET":
-                return self.binary("L1-L2目录模板.xlsx",scope_template())
+                return self.binary("业务目录模板.xlsx",scope_template())
+            reference=COMPANY.parent/"catalogs.xlsx"
+            if parts==["api","catalogs"] and method=="GET":
+                return self.json({"options":scope_options(reference.read_bytes()) if reference.is_file() else []})
+            if parts==["api","scope-reference"] and method=="GET":
+                if not reference.is_file():
+                    raise APIError(404,"尚未配置业务目录参考。")
+                return self.binary("五一行动运营业务目录参考.xlsx",reference.read_bytes())
             form=self.payload() if method=="POST" else {}
             if parts==["api","import-scope"] and method=="POST":
-                return self.json({"groups":import_scope(base64.b64decode(form["content"],validate=True))})
+                options=scope_options(base64.b64decode(form["content"],validate=True))
+                if not options:
+                    raise ValueError("没有找到工作模块。请上传键盘图、流程清单，或填写业务目录模板。")
+                return self.json({"options":options,"groups":options[0]["groups"]})
             if parts==["api","preview"] and method=="POST":
                 m=clean_model(form["model"])
                 f=next((f for f in m["flows"] if f["id"]==form.get("flow")),None)

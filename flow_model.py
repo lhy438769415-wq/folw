@@ -46,6 +46,8 @@ def clean_model(raw):
             "l1": field(source.get("l1")),
             "code": field(source.get("code"), 32),
             "name": field(source.get("name")),
+            "phase": field(source.get("phase"),100),
+            "code_auto": source.get("code_auto") is True,
             "coverage": "要素" if source.get("coverage") == "要素" else "过程",
         })
     for source in require_list(raw.get("flows"), 600):
@@ -143,7 +145,7 @@ def validate(model):
         if prior != g["l1"]:
             add("", f"L1 编号 {g['l1code']} 对应多个名称。")
         code = g["code"].casefold()
-        sibling = (g["l1code"].casefold(), g["name"])
+        sibling = (g["l1code"].casefold(), g.get("phase",""), g["name"])
         if code in l2_codes or sibling in l2_names:
             add("", f"L2「{tag}」的编号或名称重复。")
         l2_codes.add(code)

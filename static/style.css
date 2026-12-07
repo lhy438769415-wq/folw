@@ -22,6 +22,9 @@ button:disabled { opacity:.6; cursor:default; }
 main { max-width:1120px; margin:0 auto; padding:22px clamp(12px,3.2vw,34px) 34px; display:grid; gap:12px; }
 .surface { border:1px solid var(--line); border-radius:12px; background:var(--surface); min-width:0; }
 .intake-fields { display:grid; gap:12px; padding:clamp(14px,3vw,24px); }
+.directory-summary { color:var(--muted); }
+.directory-summary dl { margin:8px 0 0; display:grid; grid-template-columns:minmax(85px,max-content) minmax(0,1fr); gap:4px 10px; }
+.directory-summary dd { margin:0; overflow-wrap:anywhere; }
 .intake > summary { color:var(--muted); padding:10px 15px; border-radius:12px; }
 .intake > summary:hover { background:var(--soft); }
 .row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:0; }

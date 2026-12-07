@@ -1,7 +1,7 @@
 """Office and Draw.io interchange without an online conversion service."""
 from collections import defaultdict
 from io import BytesIO
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 import re
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED, BadZipFile
 from xml.etree import ElementTree as ET
@@ -82,16 +82,16 @@ def book(sheets):
 SCOPE_HEADER=["L1编号","L1名称","L2编号","L2名称","覆盖方式"]
 
 def scope_template():
-    return book([("L1-L2", [15,26,15,26,20], [SCOPE_HEADER,["A","业务执行","A1","事项处理","过程"],["B","管理支撑","B1","信息归档","要素"]])])
+    return (Path(__file__).resolve().parent/"static"/"business-catalog.xlsx").read_bytes()
 
 
 def keyboard(model):
-    rows=[SCOPE_HEADER+["L3编号","L3名称"]]
+    rows=[SCOPE_HEADER+["L3编号","L3名称","所属阶段"]]
     landscape={}
     for g in model["groups"]:
         prefix=[g[k] for k in ("l1code","l1","code","name","coverage")]
         matched=[f for f in model["flows"] if f["group"]==g["id"]]
-        rows.extend([prefix+[f["code"],f["name"]] for f in matched] or [prefix+["",""]])
+        rows.extend([prefix+[f["code"],f["name"],g.get("phase","")] for f in matched] or [prefix+["","",g.get("phase","")]])
         cell=landscape.setdefault((g["l1code"]+" "+g["l1"]).strip() or "未命名 L1",[])
         if cell:
             cell.append("")
@@ -100,7 +100,13 @@ def keyboard(model):
     matrix=[list(landscape) or ["业务目录"]]
     for n in range(max(map(len,landscape.values()),default=0)):
         matrix.append([stripe[n] if n<len(stripe) else "" for stripe in landscape.values()])
-    return book([("键盘图",[37]*len(matrix[0]),matrix),("目录明细",[14,24,14,24,14,18,37],rows)])
+    if model["groups"] and any(g.get("phase") for g in model["groups"]):
+        groups=model["groups"]
+        columns=[[g["phase"],g["code"]+" "+g["name"],*
+                  [f["code"]+" "+f["name"] for f in model["flows"] if f["group"]==g["id"]]] for g in groups]
+        matrix=[["L1 ｜ "+groups[0]["l1"]]]
+        matrix.extend([col[n] if n<len(col) else "" for col in columns] for n in range(max(map(len,columns))))
+    return book([("键盘图",[36]*max(map(len,matrix)),matrix),("目录明细",[14,24,14,24,14,18,37,25],rows)])
 
 
 def checklist(model):
@@ -273,31 +279,152 @@ def excel_rows(data):
             yield sheet.get("name"),rows
 
 
-def import_scope(data):
-    for _,rows in excel_rows(data):
-        for i,head in enumerate(rows[:15]):
-            headers={v.strip().replace(" ","").upper():k for k,v in head.items()}
-            if not all(k in headers for k in SCOPE_HEADER[:4]):
-                continue
+GROUP_LABEL=re.compile(r"^\s*[·•]?\s*([A-Za-z]{1,6}(?:-?\d{1,3}))[\s、.．:：\-]*(.+)$",re.S)
+POS_LABEL=re.compile(r"\s*[〔【\[]([^〔【\[\]】〕]+)[〕】\]]\s*$")
+STAGE_LABEL=re.compile(r"(?:\s+(?:Development|Plan|Pre[- ]opening|Operation|Support))\s*$",re.I)
+
+
+def label_key(value):
+    return re.sub(r"\s+","",value).upper()
+
+
+def stage_name(value):
+    value=re.sub(r"^[A-Z][\s.．、:：-]+","",field(value))
+    return STAGE_LABEL.sub("",value).strip()
+
+
+def group_name(value):
+    value=field(value)
+    pos=POS_LABEL.search(value)
+    text=value[:pos.start()].strip() if pos else value
+    match=GROUP_LABEL.fullmatch(text)
+    if match:
+        return match[1].upper(),field(match[2]),pos[1] if pos else ""
+    return "",text,pos[1] if pos else ""
+
+
+def business_name(value):
+    return re.sub(r"^(?:L1\s*(?:流程类)?\s*[｜|:：]\s*)|(?:\s*L1[–\-—]L6\s*流程框架键盘图|\s*流程键盘图|\s*流程清单)$",
+                  "",field(value)).strip()
+
+
+def fill_codes(groups):
+    codes=set()
+    staged={}
+    for row in groups:
+        key=(row["l1"],row["phase"],row["name"])
+        if key in staged:
+            if row["code"] and row["code"]!=staged[key]["code"]:
+                raise ValueError("同一个工作模块对应多个编号，请核对原表。")
+            continue
+        if row["code"] and row["code"].casefold() in codes:
+            raise ValueError(f"原编号 {row['code']} 对应多个工作模块。")
+        if row["code"]:
+            codes.add(row["code"].casefold())
+        staged[key]=row
+    if len(staged)>200:
+        raise ValueError("一份业务目录最多支持 200 个工作模块。")
+    number=1
+    for row in staged.values():
+        if not row["code"]:
+            while f"g{number:02d}" in codes:
+                number+=1
+            row["code"]=f"G{number:02d}"
+            row["code_auto"]=True
+            number+=1
+    return list(staged.values())
+
+
+def catalog_group(business,stage,name,code="",coverage="",l1code="L1"):
+    return {"id":uid(),"l1code":l1code,"l1":business,"phase":stage,"name":name,"code":code,
+            "coverage":"要素" if "要素" in coverage else "过程","code_auto":False}
+
+
+def keyboard_catalog(sheet,rows):
+    for i,header in enumerate(rows[1:10],1):
+        headings=[(column_id,*group_name(v)) for column_id,v in header.items() if field(v)]
+        if len(headings)<2 or not all((code or pos) and name for _,code,name,pos in headings):
+            continue
+        preceding=rows[:i]
+        title=next((business_name(v) for row in preceding for v in row.values()
+                    if re.match(r"^L1\s*(?:流程类)?\s*[｜|:：]",v.strip())),business_name(next(iter(rows[0].values()))))
+        bands=preceding[-1]
+        labels=[v for v in bands.values() if field(v)]
+        has_bands=bool(labels) and all("键盘图" not in v and not v.strip().startswith("L1") for v in labels)
+        stage=""
+        groups=[]
+        for column_id,code,name,pos in headings:
+            if has_bands and field(bands.get(column_id)):
+                stage=stage_name(bands[column_id])
+            groups.append(catalog_group(title or sheet,stage or pos,name,code))
+        return fill_codes(groups)
+    return []
+
+
+def table_catalog(sheet,rows):
+    for i,head in enumerate(rows[:15]):
+        columns={label_key(v):k for k,v in head.items()}
+        if all(key in columns for key in SCOPE_HEADER[:4]):
             groups=[]
             for row in rows[i+1:]:
-                vals=[field(row.get(headers.get(h,""))) for h in SCOPE_HEADER]
-                if not any(vals[:4]):
+                level,business,code,name=[field(row.get(columns[h])) for h in SCOPE_HEADER[:4]]
+                if not any((level,business,code,name)):
                     continue
-                if not all(vals[:4]) or len(groups)>=200:
-                    raise ValueError("请补齐每行的四个目录字段，最多导入 200 行。")
-                g=dict(zip(("l1code","l1","code","name","coverage"),vals))
-                g["coverage"]="要素" if "要素" in vals[-1] else "过程"
-                prior=next((x for x in groups if x["code"].casefold()==g["code"].casefold()),None)
-                if prior:
-                    if any(g[k]!=prior[k] for k in g):
-                        raise ValueError(f"L2 编号 {g['code']} 对应多个目录，请统一后再导入。")
-                    continue
-                g["id"]=uid()
-                groups.append(g)
+                if not all((level,business,code,name)):
+                    raise ValueError("旧版业务目录中的编号和名称须成对填写。")
+                groups.append(catalog_group(business,field(row.get(columns.get("所属阶段"))),name,code,
+                                            field(row.get(columns.get("覆盖方式"))),level))
+            return fill_codes(groups)
+        block=next((c for k,c in columns.items() if k=="工作模块" or k=="L2流程组"),None)
+        if not block:
+            continue
+        stage_col=next((c for k,c in columns.items() if k=="所属阶段" or k.startswith("L2类别") or
+                        k in ("L2流程类别","类别")),None)
+        business_col=columns.get("L1流程类") or columns.get("业务名称")
+        code_col=columns.get("原编号")
+        source_col=columns.get("覆盖方式")
+        name_row=next((row for row in rows[:i] if row.get("A")=="业务名称"),None)
+        business=field(name_row.get("B")) if name_row is not None else (business_name(next(iter(rows[0].values()))) if i else "")
+        if not business and block==columns.get("工作模块") and not business_col:
+            raise ValueError("请在表格顶部填写业务名称。")
+        groups=[]
+        stage=""
+        for row in rows[i+1:]:
+            if field(row.get(business_col)):
+                business="".join(row[business_col].splitlines()).strip()
+            if field(row.get(stage_col)):
+                stage=stage_name(row[stage_col])
+            raw=field(row.get(block))
+            if not raw or raw in {"-","—"}:
+                continue
+            code,name,pos=group_name(raw)
+            groups.append(catalog_group(business or sheet,stage or pos,name,field(row.get(code_col)) or code,
+                                        field(row.get(source_col))))
+        return fill_codes(groups)
+    return []
+
+
+def scope_options(data):
+    sheets=list(excel_rows(data))
+    def choices(reader, candidates):
+        result=[]
+        for sheet,rows in candidates:
+            groups=reader(sheet,rows)
             if groups:
-                return groups
-    raise ValueError("表中未找到有效目录，请使用页面上的 L1/L2 Excel 模板。")
+                result.append({"sheet":sheet,"name":groups[0]["l1"],"groups":groups})
+        return result
+    detail=choices(table_catalog,[(s,r) for s,r in sheets if s=="目录明细" and r])
+    if detail:
+        return detail
+    keyboard=choices(keyboard_catalog,[(s,r) for s,r in sheets if "键盘图" in s and r])
+    return keyboard or choices(table_catalog,[(s,r) for s,r in sheets if r])
+
+
+def import_scope(data):
+    options=scope_options(data)
+    if not options:
+        raise ValueError("没有找到业务目录。可直接选用已有目录，或上传键盘图、流程清单或业务目录 Excel。")
+    return options[0]["groups"]
 
 
 def material_text(name,data):

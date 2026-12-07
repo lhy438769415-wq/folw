@@ -11,7 +11,7 @@ from xml.etree import ElementTree as ET
 from zipfile import ZipFile
 
 import app
-from files import checklist, excel_rows, exports, import_scope, keyboard, scope_template
+from files import book, checklist, excel_rows, exports, import_scope, keyboard, scope_options, scope_template
 from flow_model import demo_model, layout, validate
 
 
@@ -19,8 +19,32 @@ class ModelTests(TestCase):
     def test_formats_and_shared_identifiers(self):
         model=demo_model()
         self.assertEqual(validate(model),[])
-        self.assertEqual([g["code"] for g in import_scope(scope_template())],["A1","B1"])
+        self.assertEqual(list(excel_rows(scope_template()))[0][1][1],{"A":"所属阶段","B":"工作模块"})
         self.assertEqual([g["code"] for g in import_scope(keyboard(model))],["A1","B1"])
+
+    def test_company_catalog_formats_and_preserves_source_codes(self):
+        raw=book([
+            ("01甲键盘图",[20]*3,[["甲业务流程键盘图"],["L1 ｜ 甲业务"],["A 筹备","","C 运行"],
+                ["A1方案准备","A2团队安排","C1 日常办理"],["01 编制方案","","01 接受申请"]]),
+            ("02乙键盘图",[20]*2,[["乙业务流程框架键盘图"],["L1 流程类 ｜ 乙业务"],
+                ["准备工作\n〔战略〕","项目办理\n〔运营〕"],["接收资料","安排办理"]])
+        ])
+        first,second=scope_options(raw)
+        self.assertEqual(first["name"],"甲业务")
+        self.assertEqual([(g["phase"],g["code"]) for g in first["groups"]],
+                         [("筹备","A1"),("筹备","A2"),("运行","C1")])
+        self.assertEqual([g["phase"] for g in second["groups"]],["战略","运营"])
+        self.assertTrue(all(g["code_auto"] for g in second["groups"]))
+        simple=book([("业务目录",[20]*2,[["业务名称","乙业务"],["所属阶段","工作模块"],
+                         ["准备","准备工作"],["","备料"]])])
+        self.assertEqual([(g["l1"],g["phase"],g["name"]) for g in import_scope(simple)],
+                         [("乙业务","准备","准备工作"),("乙业务","准备","备料")])
+        table=book([("流程清单",[20]*4,[["序号","L1 流程类","L2 类别(POS)","L2 流程组"],
+                         ["1","乙业务","运营","C1 项目办理"],["2","","","C2 归档"]])])
+        self.assertEqual([g["code"] for g in import_scope(table)],["C1","C2"])
+
+    def test_actions_and_cross_diagram_exports(self):
+        model=demo_model()
         sheets=dict(excel_rows(checklist(model)))
         self.assertEqual(sheets["跨图衔接"][1]["G"],"核对后的资料")
         self.assertEqual(sheets["动作明细"][3]["H"],"A1-01-02")
